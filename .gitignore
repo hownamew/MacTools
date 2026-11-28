@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# SwiftPM / Xcode
+.build/
+.swiftpm/xcode/
+DerivedData/
+*.xcuserstate
+*.xcodeproj/xcuserdata/
+
+# 构建产物
+dist/
+*.pkg
+*.dmg
+
+# 本地工具配置
+.codex/
