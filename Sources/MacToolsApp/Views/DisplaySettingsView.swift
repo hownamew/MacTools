@@ -75,7 +75,8 @@ struct DisplaySettingsView: View {
 
             if !display.isBuiltin {
                 // DDC, the gamma fallback, the volume OSD takeover and the auto-brightness mirror
-                // only exist on external panels; each switch sits on its own fixed-height tile so
+                // only exist on external panels; the takeover additionally waits until the panel
+                // is the selected audio output. Each switch sits on its own fixed-height tile so
                 // the block reads as one even 2×2 grid.
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2),
@@ -107,6 +108,7 @@ struct DisplaySettingsView: View {
                         ),
                         enabled: display.supportsVolume
                     )
+                    .help("仅在声音输出为此外接显示器时接管音量键")
 
                     // The Apple panel's ambient-light brightness is the reference, so the switch
                     // only makes sense on the panel that can follow it.

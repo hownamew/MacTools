@@ -27,7 +27,8 @@ MacTools 的目标是**把这些能力收进一个原生菜单栏应用**：单�
 ### 显示器控制
 - 外接屏：通过 DisplayPort AUX 上的 DDC/CI（VCP `0x10` 亮度、`0x62` 音量）读写
 - 内置屏：通过 `DisplayServices` 读取与调节，必要时回退到 gamma 映射
-- 接管键盘亮度/音量键，并显示 HUD；支持逐显示器保存与重置设置
+- 接管键盘亮度/音量键，并显示 HUD；音量 OSD 接管仅在声音输出为对应外接屏时生效
+- 逐显示器保存与重置设置
 - 写入请求串行化并做缓动，避免连续按键时丢包或跳变
 
 ### VPN（Clash / mihomo）
@@ -85,8 +86,8 @@ swift build -c release --arch arm64
 打包成 DMG：
 
 ```bash
-hdiutil create -volname "MacTools 1.1.0" -srcfolder <包含 MacTools.app 的目录> \
-  -ov -format UDZO MacTools-1.1.0.dmg
+hdiutil create -volname "MacTools 1.1.1" -srcfolder <包含 MacTools.app 的目录> \
+  -ov -format UDZO MacTools-1.1.1.dmg
 ```
 
 ## 权限

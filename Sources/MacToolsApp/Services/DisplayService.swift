@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import CoreGraphics
 import Foundation
 import IOKit
@@ -700,6 +701,7 @@ final class DisplayService: @unchecked Sendable {
     func stepVolume(up: Bool) -> Bool {
         guard let target = displayUnderPointer(),
               hidesSystemVolumeOSD(target.id),
+              routesAudio(to: target),
               let service = links[target.id],
               volumeSupport[target.id] != nil
         else { return false }
@@ -723,6 +725,7 @@ final class DisplayService: @unchecked Sendable {
     func toggleMute() -> Bool {
         guard let target = displayUnderPointer(),
               hidesSystemVolumeOSD(target.id),
+              routesAudio(to: target),
               let service = links[target.id],
               volumeSupport[target.id] != nil
         else { return false }
@@ -739,6 +742,51 @@ final class DisplayService: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// Whether macOS is currently playing through this panel's own speakers.
+    ///
+    /// The volume-key takeover belongs to the monitor's audio path only. With the MacBook
+    /// speakers, AirPods or any other output selected, the press must fall through so the
+    /// system keeps controlling that device and draws its own HUD.
+    private func routesAudio(to display: ManagedDisplay) -> Bool {
+        guard !display.isBuiltin, let output = Self.defaultAudioOutputName() else { return false }
+        let outputName = Self.normalizedDeviceName(output)
+        let displayName = Self.normalizedDeviceName(display.name)
+        guard outputName.count >= 4, displayName.count >= 4 else { return false }
+        return outputName.contains(displayName) || displayName.contains(outputName)
+    }
+
+    /// Name of the default output device, matching what Sound settings displays.
+    private static func defaultAudioOutputName() -> String? {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID
+        ) == noErr, deviceID != kAudioObjectUnknown else { return nil }
+
+        var name: Unmanaged<CFString>?
+        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var nameAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(
+            deviceID, &nameAddress, 0, nil, &nameSize, &name
+        ) == noErr, let name else { return nil }
+        return name.takeRetainedValue() as String
+    }
+
+    /// Model names differ in spacing and punctuation between CoreAudio and IOKit, so the
+    /// comparison ignores case and separators ("DELL U2723QE" vs "DELL-U2723QE").
+    private static func normalizedDeviceName(_ name: String) -> String {
+        name.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     // MARK: - Gamma fallback
