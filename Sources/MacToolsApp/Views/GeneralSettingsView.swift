@@ -13,10 +13,10 @@ struct GeneralSettingsView: View {
 
         return Form {
             Section("设置") {
-                Toggle("登录时自动启动", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
-                        applyLoginItem(enabled)
-                    }
+                Toggle("登录时自动启动", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { applyLoginItem($0) }
+                ))
                 if let loginItemError {
                     Text(loginItemError)
                         .font(.caption)
@@ -83,19 +83,22 @@ struct GeneralSettingsView: View {
         }
     }
 
+    /// Writes the launch agent first and only then records the preference, so a failed write
+    /// leaves the switch off instead of claiming a login item that was never created.
     private func applyLoginItem(_ enabled: Bool) {
         do {
             try LoginItemController.setEnabled(enabled)
             loginItemError = nil
+            launchAtLogin = enabled
         } catch {
             loginItemError = error.localizedDescription
         }
     }
 
-    /// "版本 1.1.0", read from the bundle so it always matches the shipped app.
+    /// "版本 1.1.2", read from the bundle so it always matches the shipped app.
     private var versionText: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.1.2"
         return "版本 \(short)"
     }
 }

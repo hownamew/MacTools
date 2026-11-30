@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // Repair the launch agent before anything else: after an in-place upgrade the stored
+        // preference is still true but the agent may be missing or point at the old bundle path.
+        LoginItemController.reconcile()
         let controller = MenuBarController(model: model)
         controller.start()
         menuBar = controller

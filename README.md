@@ -86,8 +86,8 @@ swift build -c release --arch arm64
 打包成 DMG：
 
 ```bash
-hdiutil create -volname "MacTools 1.1.1" -srcfolder <包含 MacTools.app 的目录> \
-  -ov -format UDZO MacTools-1.1.1.dmg
+hdiutil create -volname "MacTools 1.1.2" -srcfolder <包含 MacTools.app 的目录> \
+  -ov -format UDZO MacTools-1.1.2.dmg
 ```
 
 ## 权限
