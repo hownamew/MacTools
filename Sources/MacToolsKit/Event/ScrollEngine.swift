@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import os
@@ -82,6 +83,12 @@ public final class ScrollEngine {
     private var outputUsesGesturePhases = false
     private var outputUsesMomentumPhases = false
     private var lastMomentumHint: ScrollMomentumHint?
+    /// Window under the pointer when the current glide started. Synthetic wheel events land on
+    /// whatever window is under the pointer, so a glide that outlives a move to another window
+    /// would otherwise keep scrolling the newly hovered page.
+    private var glideWindow = 0
+    /// System uptime of the last window lookup made while posting frames.
+    private var lastGlideWindowCheck: TimeInterval = 0
 
     public init(configuration: ScrollConfiguration = .default) {
         self.configuration = configuration
@@ -94,7 +101,9 @@ public final class ScrollEngine {
             return tick.modifiers.contains(flag)
         }
         animator.emit = { [weak self] frame in
-            self?.post(frame)
+            guard let self else { return }
+            if frame.phase != .cancelled, self.stopGlideAtNewWindow() { return }
+            self.post(frame)
         }
     }
 
@@ -170,6 +179,7 @@ public final class ScrollEngine {
         lastMomentumHint = nil
         outputUsesGesturePhases = false
         outputUsesMomentumPhases = false
+        glideWindow = 0
         tap.uninstall()
     }
 
@@ -181,6 +191,12 @@ public final class ScrollEngine {
         // what someone asking to "fix my mouse wheel" wants, so they are never touched.
         if tick.isGesture {
             return .passThrough
+        }
+
+        // A wheel tick is the first sign that the pointer is somewhere new; stop the old glide
+        // before its distance is added on top of the page the user is now pointing at.
+        if animator.isRunning {
+            cancelGlideIfPointerLeftWindow()
         }
 
         let timestamp = Double(tick.timestamp) / 1_000_000_000
@@ -271,6 +287,11 @@ public final class ScrollEngine {
         outputUsesGesturePhases = parameters.sendGestureScrolls
         outputUsesMomentumPhases = parameters.sendMomentumScrolls
 
+        if !animator.isRunning {
+            glideWindow = windowNumberUnderPointer()
+            lastGlideWindowCheck = ProcessInfo.processInfo.systemUptime
+        }
+
         animator.start(
             distance: distance,
             direction: direction,
@@ -278,6 +299,33 @@ public final class ScrollEngine {
             parameters: parameters
         )
         return .swallow
+    }
+
+    /// Stops the glide when the pointer has moved to another window since it started.
+    ///
+    /// Called from the animation callback, so it is throttled: a window lookup per frame would be
+    /// wasted work when most glides never leave their window. Returns `true` when it cancelled,
+    /// which means the frame that triggered the check must not be posted.
+    private func stopGlideAtNewWindow() -> Bool {
+        guard animator.isRunning, glideWindow != 0 else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastGlideWindowCheck >= 0.08 else { return false }
+        lastGlideWindowCheck = now
+        guard windowNumberUnderPointer() != glideWindow else { return false }
+        animator.cancel(notifyCancelled: true)
+        lastMomentumHint = nil
+        return true
+    }
+
+    /// Unthrottled variant for the wheel-tick path, where the pointer position is authoritative.
+    private func cancelGlideIfPointerLeftWindow() {
+        guard glideWindow != 0, windowNumberUnderPointer() != glideWindow else { return }
+        animator.cancel(notifyCancelled: true)
+        lastMomentumHint = nil
+    }
+
+    private func windowNumberUnderPointer() -> Int {
+        NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
     }
 
     /// Whether a binding is switched on and its key is held for this tick.

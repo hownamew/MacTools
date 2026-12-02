@@ -11,6 +11,7 @@ struct VpnSettingsView: View {
 
     @State private var isAddingSubscription = false
     @State private var isAddingSite = false
+    @State private var isAddingDirectSite = false
     @State private var deletingSubscription: VpnSubscription?
     /// Groups whose latency badge is still on screen; each one fades out five seconds after the
     /// last measurement lands.
@@ -26,6 +27,7 @@ struct VpnSettingsView: View {
         Form {
             subscriptionsSection
             networkSection
+            directSection
             statusInfoSection
         }
         .formStyle(.grouped)
@@ -420,6 +422,54 @@ struct VpnSettingsView: View {
         .sheet(isPresented: $isAddingSite) {
             AddSiteSheet { name, url in
                 vpn.probe.addTarget(name: name, urlString: url)
+            }
+        }
+    }
+
+    // MARK: - Direct rules
+
+    /// Hosts that must never leave through the proxy.
+    ///
+    /// Government and some domestic service sites are only reachable from a local network, so a
+    /// remote exit node turns them into timeouts. Entries are matched by domain suffix (or as a
+    /// single IP) and placed before the subscription's catch-all rule.
+    private var directSection: some View {
+        Section {
+            if vpn.directRules.hosts.isEmpty {
+                Text("暂无直连站点")
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(vpn.directRules.hosts, id: \.self) { host in
+                HStack(spacing: 10) {
+                    Text(host)
+                    Spacer(minLength: 8)
+                    Button {
+                        vpn.directRules.remove(host)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("移除直连站点")
+                }
+            }
+
+            Button {
+                isAddingDirectSite = true
+            } label: {
+                Label("添加直连站点", systemImage: "plus")
+            }
+            .controlSize(.small)
+        } header: {
+            Text("直连")
+        } footer: {
+            Text("这些站点始终由本机直连，不经过代理节点；支持域名、网址或 IP。修改后立即生效。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $isAddingDirectSite) {
+            AddDirectSiteSheet { input in
+                vpn.directRules.add(input)
             }
         }
     }
@@ -1323,6 +1373,58 @@ private struct AddSiteSheet: View {
                     name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+}
+
+/// The add-direct-site sheet: a domain, URL or IP, normalised to the suffix the rule matches.
+private struct AddDirectSiteSheet: View {
+    /// Returns an error message when the value cannot be added.
+    let onAdd: (String) -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var input = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("添加直连站点")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("域名、网址或 IP")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("例如 gov.cn 或 https://www.gov.cn", text: $input)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("添加") {
+                    if let message = onAdd(input) {
+                        error = message
+                        return
+                    }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)

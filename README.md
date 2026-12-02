@@ -14,6 +14,7 @@ MacTools 的目标是**把这些能力收进一个原生菜单栏应用**：单�
 
 ### 滚动增强
 - 平滑滚动与滚轮反向，基于 MMF 的曲线模型（`MMFCurves`）
+- 滚动动画进行中移动指针到其他窗口时立即停止，惯性不会带到新页面
 - 速度、平滑级别可调，支持按 App 覆盖
 - 事件层授权后即可工作，不注入其他进程
 
@@ -36,6 +37,7 @@ MacTools 的目标是**把这些能力收进一个原生菜单栏应用**：单�
 - 支持 Clash / Mihomo 订阅链接、订阅自动更新、本地配置副本
 - 节点选择、代理模式、接管方式、系统代理、实时速率图表
 - 节点延迟测试、网络测试站点、IP 信息与状态信息
+- 直连站点：可自行添加政府及特殊站点，代理开启时仍走本机网络
 
 ### 网络与磁盘测速
 - 网络测速：系统 `networkQuality` 给出权威上下行，实时曲线直接读取网卡计数器；结束后展示公网 IP、运营商与测速节点
@@ -86,8 +88,8 @@ swift build -c release --arch arm64
 打包成 DMG：
 
 ```bash
-hdiutil create -volname "MacTools 1.1.2" -srcfolder <包含 MacTools.app 的目录> \
-  -ov -format UDZO MacTools-1.1.2.dmg
+hdiutil create -volname "MacTools 1.1.3" -srcfolder <包含 MacTools.app 的目录> \
+  -ov -format UDZO MacTools-1.1.3.dmg
 ```
 
 ## 权限

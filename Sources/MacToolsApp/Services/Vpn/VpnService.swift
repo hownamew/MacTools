@@ -55,6 +55,9 @@ final class VpnService {
     /// Site reachability and exit-IP probes used by the test board.
     let probe = VpnNetworkProbe()
 
+    /// Sites that always go out directly instead of through the active node.
+    let directRules = VpnDirectRuleStore()
+
     private static let expectedKernelSHA256 =
         "a55a9073f9b7b1fa596a82c034d2dae3407ec34732102b6e42c5513ce3033f34"
 
@@ -80,9 +83,14 @@ final class VpnService {
         // A subscription change (add / activate / delete / refresh) rewrites the active profile,
         // so a running kernel has to be told to pick it up.
         subscriptions.onChange = { [weak self] in
-            self?.applySubscriptionChange()
+            self?.applyConfigChange()
         }
         subscriptions.startAutoUpdate()
+
+        // The direct-connection list lives in the same generated config, so it reloads the same way.
+        directRules.onChange = { [weak self] in
+            self?.applyConfigChange()
+        }
 
         // A snapshot left on disk means the last run ended without restoring the user's proxy
         // settings (crash or force quit). Put them back before anything else touches the system.
@@ -505,8 +513,13 @@ final class VpnService {
                 use:
                   - \(Self.providerName)
             rules:
-              - MATCH,\(groupName)
             """
+            // Direct rules come before the catch-all, otherwise every host would already have
+            // been handed to the proxy by `MATCH`.
+            for rule in directRules.rules {
+                yaml += "\n  - \(rule)"
+            }
+            yaml += "\n  - MATCH,\(groupName)\n"
         }
 
         try yaml.write(to: Self.configURL, atomically: true, encoding: .utf8)
@@ -528,11 +541,12 @@ final class VpnService {
 
     // MARK: - Reload
 
-    /// Rewrites the config for a subscription change and hot-reloads a running kernel.
+    /// Rewrites the config for a subscription or direct-rule change and hot-reloads a running
+    /// kernel.
     ///
     /// `PUT /configs` re-reads the file in place; when the API refuses it (older builds, parse
     /// error) the kernel is restarted instead, which always lands on the new file.
-    private func applySubscriptionChange() {
+    private func applyConfigChange() {
         guard isRunning else { return }
         Task { await reloadConfig() }
     }
