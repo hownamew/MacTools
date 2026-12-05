@@ -83,17 +83,49 @@ Release 构建：
 swift build -c release --arch arm64
 ```
 
-生成的 `.app` 使用 ad-hoc 签名，不含开发者证书、团队标识或本机信息；因此每次重新构建后系统会把它当作新应用，需要重新授权 TCC 权限。
+生成的 `.app` 使用本机自签名证书 `MacTools Local Signing` 签名。macOS 从「包标识 + 证书」推导 TCC 的 designated requirement，所以重建后辅助功能和输入监控的授权依然有效，不必每次更新重新授权；证书只存在本机钥匙串，不随安装包分发。
+
+首次在新机器上构建前，先生成并信任这张证书（只需一次，过程中需要输入登录密码）：
+
+```bash
+SIGN_DIR="$HOME/Library/Application Support/MacTools/Signing"
+mkdir -p "$SIGN_DIR" && chmod 700 "$SIGN_DIR"
+cat > "$SIGN_DIR/request.cnf" <<'CNF'
+[ req ]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+
+[ dn ]
+CN = MacTools Local Signing
+O = MacTools
+
+[ ext ]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+subjectKeyIdentifier = hash
+CNF
+openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+  -keyout "$SIGN_DIR/key.pem" -out "$SIGN_DIR/cert.pem" -config "$SIGN_DIR/request.cnf"
+security import "$SIGN_DIR/key.pem" -k ~/Library/Keychains/login.keychain-db -A -T /usr/bin/codesign
+security import "$SIGN_DIR/cert.pem" -k ~/Library/Keychains/login.keychain-db -A -T /usr/bin/codesign
+security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db "$SIGN_DIR/cert.pem"
+```
+
+证书缺失时构建脚本会回退到 ad-hoc 签名，并打印一条警告。
 
 打包成 DMG：
 
 ```bash
-# 在暂存目录里放好 MacTools.app，并加一个指向 /Applications 的符号链接，
-# 打开 DMG 后就能把图标拖进「应用程序」完成安装。
+# 在暂存目录里放好 MacTools.app、指向 /Applications 的符号链接，
+# 以及 .background/background.png（窗口背景）和 .VolumeIcon.icns（卷图标）。
 ln -sfn /Applications <暂存目录>/Applications
-hdiutil create -volname "MacTools 1.1.6" -srcfolder <暂存目录> \
-  -ov -format UDZO MacTools-1.1.6.dmg
+hdiutil create -volname "MacTools 1.1.7" -srcfolder <暂存目录> \
+  -ov -format UDZO MacTools-1.1.7.dmg
 ```
+
+窗口尺寸、128 pt 图标位置、背景图与卷图标由 Finder 写入镜像的 `.DS_Store`；`Resources/InstallerBackground.png` 是安装窗口的背景原图。
 
 ## 权限
 

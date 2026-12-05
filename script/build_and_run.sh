@@ -43,9 +43,9 @@ cat >"$INFO_PLIST" <<PLIST
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1.6</string>
+  <string>1.1.7</string>
   <key>CFBundleVersion</key>
-  <string>7</string>
+  <string>8</string>
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>NSPrincipalClass</key>
@@ -58,11 +58,20 @@ cat >"$INFO_PLIST" <<PLIST
 </plist>
 PLIST
 
-# Sign the bundle ad-hoc after the Info.plist is written. An ad-hoc signature carries no
-# developer account, certificate, or team identifier, so nothing machine-specific ships with
-# the app. macOS identifies the build by its cdhash, which means TCC grants must be re-approved
-# after each rebuild.
-codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+# Sign with the local self-signed identity when it is present in the keychain.
+#
+# macOS derives a TCC grant's designated requirement from the signature: an ad-hoc build is
+# identified by its cdhash, which changes on every rebuild, so Accessibility and Input Monitoring
+# had to be re-approved after each update. A certificate-backed signature is identified by the
+# bundle id plus the certificate, so grants survive rebuilds. The certificate is self-signed and
+# machine-local; it is created and trusted once (see README) and never ships with the app.
+SIGN_IDENTITY="MacTools Local Signing"
+if security find-identity -v -p codesigning | grep -qF "$SIGN_IDENTITY"; then
+  codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+else
+  echo "warning: '$SIGN_IDENTITY' not found, falling back to ad-hoc signing" >&2
+  codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+fi
 
 open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
