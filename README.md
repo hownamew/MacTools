@@ -91,8 +91,8 @@ swift build -c release --arch arm64
 # 在暂存目录里放好 MacTools.app，并加一个指向 /Applications 的符号链接，
 # 打开 DMG 后就能把图标拖进「应用程序」完成安装。
 ln -sfn /Applications <暂存目录>/Applications
-hdiutil create -volname "MacTools 1.1.5" -srcfolder <暂存目录> \
-  -ov -format UDZO MacTools-1.1.5.dmg
+hdiutil create -volname "MacTools 1.1.6" -srcfolder <暂存目录> \
+  -ov -format UDZO MacTools-1.1.6.dmg
 ```
 
 ## 权限

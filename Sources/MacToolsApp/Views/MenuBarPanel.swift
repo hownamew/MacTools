@@ -32,12 +32,14 @@ struct MenuBarPanel: View {
                 vpnSection
                 sectionDivider
             }
-            deviceSection
-            if model.needsEventLayerPermission || model.needsDeviceLayerPermission {
+            if hasConnectedDevice {
+                deviceSection
                 sectionDivider
-                permissionSection
             }
-            sectionDivider
+            if model.needsEventLayerPermission || model.needsDeviceLayerPermission {
+                permissionSection
+                sectionDivider
+            }
             footer
         }
         .frame(width: PanelMetrics.width)
@@ -77,6 +79,13 @@ struct MenuBarPanel: View {
         return "↑\(AppModel.shortRate(runtime.uploadRate)) ↓\(AppModel.shortRate(runtime.downloadRate))"
     }
 
+    /// Whether the "已连接" section has anything to list. An absent mouse is not a state worth a
+    /// row: the panel should stay silent until something is actually attached.
+    private var hasConnectedDevice: Bool {
+        model.device.isConnected
+            || model.displayControl.displays.contains { !$0.isBuiltin }
+    }
+
     /// What is actually connected, so the panel answers "what is MacTools driving right now?"
     /// before anything else. The mouse reports battery and transport, each external display
     /// reports its control path.
@@ -94,14 +103,6 @@ struct MenuBarPanel: View {
                     status: "已连接",
                     statusColor: Color.green,
                     secondaryStatus: mouseBattery
-                )
-            } else {
-                DeviceStatusRow(
-                    symbol: "computermouse",
-                    title: "鼠标未连接",
-                    detail: "打开鼠标电源后会自动识别",
-                    status: nil,
-                    statusColor: .secondary
                 )
             }
 
