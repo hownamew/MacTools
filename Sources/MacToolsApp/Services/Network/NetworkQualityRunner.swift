@@ -59,7 +59,11 @@ final class NetworkQualityRunner {
             // cannot be tunnelled by those proxies, so the flows egress the physical interface.
             // Without a proxy the regular HTTP/2 run is already direct and stays untouched.
             // If QUIC is blocked the run fails and the caller falls back to a direct Cloudflare test.
-            task.arguments = proxyIsConfigured ? ["-c", "-s", "-f", "h3"] : ["-c", "-s"]
+            //
+            // No `-s`: that flag runs download and upload one after the other, which reports a
+            // fraction of the link capacity. The default parallel flows are what phone speed
+            // tests measure and what the gauge should show.
+            task.arguments = proxyIsConfigured ? ["-c", "-f", "h3"] : ["-c"]
 
             let pipe = Pipe()
             task.standardOutput = pipe

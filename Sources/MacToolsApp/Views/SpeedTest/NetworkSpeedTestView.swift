@@ -144,9 +144,9 @@ struct NetworkSpeedTestView: View {
                     detail: infoValue(service.linkInfo?.asn)
                 )
                 SpeedTestInfoCard(
-                    icon: "server.rack",
-                    title: "测速节点",
-                    value: nodeValue,
+                    icon: "mappin.and.ellipse",
+                    title: "测速位置",
+                    value: locationValue,
                     detail: service.backendLabel
                 )
             }
@@ -158,10 +158,14 @@ struct NetworkSpeedTestView: View {
         }
     }
 
-    /// The card headline names the endpoint location; the backend moves to the caption.
-    private var nodeValue: String {
-        if let location = service.linkInfo?.nodeLocation, !location.isEmpty {
+    /// The headline is the exit IP's city and province — the region the carrier link belongs to.
+    /// Apple's CDN edge can sit in another province, so its location is only a fallback.
+    private var locationValue: String {
+        if let location = service.linkInfo?.location, !location.isEmpty {
             return location
+        }
+        if let node = service.linkInfo?.nodeLocation, !node.isEmpty {
+            return node
         }
         if service.isLoadingLinkInfo {
             return "识别中…"
@@ -186,7 +190,7 @@ struct NetworkSpeedTestView: View {
         if service.backendLabel.contains("Cloudflare") {
             return "备用节点为跨境链路，可能低估国内宽带；建议用系统 networkQuality 复核。"
         }
-        return "宽带测速全程直连：绕过系统代理，HTTP/3 不经代理隧道；若开启 TUN 全局模式，流量仍会被接管，需关闭后再测。"
+        return "宽带测速全程直连：绕过系统代理，多连接并行连到就近的国内 CDN 边缘；若开启 TUN 全局模式，流量仍会被接管，需关闭后再测。"
     }
 
     private func text(_ value: Double?, format: String) -> String {

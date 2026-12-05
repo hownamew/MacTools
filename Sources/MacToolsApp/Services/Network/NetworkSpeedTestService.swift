@@ -22,14 +22,16 @@ struct NetworkTestResult: Codable, Equatable {
     var publicIP: String?
     var organization: String?
     var asn: String?
+    var location: String?
     var nodeLocation: String?
 }
 
 /// Drives one broadband speed test.
 ///
-/// Authoritative numbers come from `networkQuality`; the live curve comes from the kernel's
-/// interface counters, because the system tool prints only a final summary. Cloudflare's endpoints
-/// stand in when the system tool is missing or fails.
+/// Throughput comes from a mainland CDN edge reached with several parallel flows — `networkQuality`
+/// steers its own test to Apple's Tokyo edge on some mainland links and then reports a fraction of
+/// the line's capacity. The system tool and Cloudflare remain as fallbacks, and the live curve comes
+/// from the kernel's interface counters because every backend reports only a final summary.
 @Observable
 @MainActor
 final class NetworkSpeedTestService {
@@ -52,13 +54,14 @@ final class NetworkSpeedTestService {
     private(set) var elapsed: TimeInterval = 0
     private(set) var interfaceName: String
     private(set) var localAddress: String?
-    private(set) var backendLabel = "系统 networkQuality"
+    private(set) var backendLabel = "直连 CDN"
     private(set) var linkInfo: NetworkLinkInfo?
     private(set) var isLoadingLinkInfo = false
     private(set) var statusText = "准备就绪"
     private(set) var isShowingLastResult = false
     private(set) var lastResult: NetworkTestResult?
 
+    @ObservationIgnored private let domestic = DomesticThroughputTester()
     @ObservationIgnored private let runner = NetworkQualityRunner()
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var timer: Timer?
@@ -104,7 +107,7 @@ final class NetworkSpeedTestService {
         uploadMbps = nil
         liveDownloadMbps = 0
         liveUploadMbps = 0
-        backendLabel = "系统 networkQuality"
+        backendLabel = "直连 CDN"
         statusText = "正在测量时延…"
 
         interfaceName = InterfaceThroughputSampler.defaultInterface()
@@ -121,6 +124,7 @@ final class NetworkSpeedTestService {
     func cancel() {
         guard isRunning else { return }
         isCancelled = true
+        domestic.stop()
         runner.stop()
         task?.cancel()
         task = nil
@@ -162,7 +166,7 @@ final class NetworkSpeedTestService {
 
         guard !isCancelled else { return }
         phase = .downloading
-        statusText = "正在测速（约 30–60 秒）…"
+        statusText = "正在测速（约 20–40 秒）…"
 
         let metadata = await metadataTask
         if let metadata {
@@ -170,7 +174,33 @@ final class NetworkSpeedTestService {
         }
 
         var result: NetworkTestResult?
-        if runner.isAvailable {
+
+        // Primary backend: the same CDN host the system tool uses, but left to the system resolver
+        // so it lands on the nearest mainland edge, with one proxy-free connection per flow.
+        do {
+            let measured = try await domestic.measure()
+            result = NetworkTestResult(
+                date: Date(),
+                pingMilliseconds: pingMilliseconds,
+                jitterMilliseconds: jitterMilliseconds,
+                downloadMbps: measured.downloadBitsPerSecond / 1_000_000,
+                uploadMbps: measured.uploadBitsPerSecond / 1_000_000,
+                interfaceName: interfaceName,
+                backend: "直连 CDN",
+                publicIP: metadata?.publicIP,
+                organization: metadata?.organization,
+                asn: metadata?.asn,
+                location: metadata?.location,
+                nodeLocation: metadata?.nodeLocation
+            )
+        } catch NetworkSpeedTestError.cancelled {
+            return
+        } catch {
+            domestic.stop()
+            backendLabel = "系统 networkQuality"
+        }
+
+        if result == nil, runner.isAvailable {
             do {
                 let measured = try await runner.run()
 
@@ -193,6 +223,7 @@ final class NetworkSpeedTestService {
                     publicIP: metadata?.publicIP,
                     organization: metadata?.organization,
                     asn: metadata?.asn,
+                    location: metadata?.location,
                     nodeLocation: nodeLocation
                 )
             } catch NetworkSpeedTestError.cancelled {
@@ -215,6 +246,7 @@ final class NetworkSpeedTestService {
                 publicIP: fallbackInfo?.publicIP ?? metadata?.publicIP,
                 organization: fallbackInfo?.organization ?? metadata?.organization,
                 asn: fallbackInfo?.asn ?? metadata?.asn,
+                location: fallbackInfo?.location ?? metadata?.location,
                 nodeLocation: fallbackInfo?.nodeLocation ?? metadata?.nodeLocation
             )
             linkInfo = merged
@@ -232,6 +264,7 @@ final class NetworkSpeedTestService {
                     publicIP: merged.publicIP,
                     organization: merged.organization,
                     asn: merged.asn,
+                    location: merged.location,
                     nodeLocation: merged.nodeLocation
                 )
             } catch {
@@ -290,12 +323,13 @@ final class NetworkSpeedTestService {
 
     private static func linkInfo(from result: NetworkTestResult) -> NetworkLinkInfo? {
         guard result.publicIP != nil || result.organization != nil
-            || result.asn != nil || result.nodeLocation != nil
+            || result.asn != nil || result.location != nil || result.nodeLocation != nil
         else { return nil }
         return NetworkLinkInfo(
             publicIP: result.publicIP,
             organization: result.organization,
             asn: result.asn,
+            location: result.location,
             nodeLocation: result.nodeLocation
         )
     }

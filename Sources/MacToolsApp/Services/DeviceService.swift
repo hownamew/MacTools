@@ -20,10 +20,14 @@ enum WheelMode: Int, Hashable {
 
 /// Live state of the HID++ device layer.
 ///
-/// The probe is explicit rather than a silent background timer: it opens the vendor HID endpoint,
-/// negotiates the wire format, walks the `FEATURE_SET` table and reads the battery. Every step is
-/// recorded in `log`, so a failure names the step that failed instead of only reporting that the
-/// device is unreachable.
+/// The probe opens the vendor HID endpoint, negotiates the wire format, walks the `FEATURE_SET`
+/// table and reads the battery. Every step is recorded in `log`, so a failure names the step that
+/// failed instead of only reporting that the device is unreachable.
+///
+/// A probe alone cannot keep the state honest: a mouse that is switched off, unplugged or dropped
+/// from Bluetooth stays "connected" forever. The removal callback of a matching `IOHIDManager`
+/// catches an endpoint leaving the HID tree, and a small heartbeat re-checks the device so a
+/// powered-off mouse is reported as unavailable.
 ///
 /// The device is opened with `kIOHIDOptionsTypeNone`, never seizing it, so probing does not take
 /// the mouse away from the system.
@@ -55,6 +59,16 @@ final class DeviceService {
     @ObservationIgnored private var isWritingWheel = false
     @ObservationIgnored private let queue = DispatchQueue(label: "MacTools.device.probe", qos: .userInitiated)
     private static let queueKey = DispatchSpecificKey<Void>()
+
+    /// Connection monitoring. The timer runs on the main queue; the flag keeps one heartbeat in
+    /// flight at a time, and the two IDs identify the endpoint the probe actually opened.
+    @ObservationIgnored private var healthTimer: DispatchSourceTimer?
+    @ObservationIgnored private var removalMonitor: IOHIDManager?
+    @ObservationIgnored private var healthFailures = 0
+    @ObservationIgnored private var isCheckingHealth = false
+    @ObservationIgnored private var idleChecks = 0
+    @ObservationIgnored private var connectedLocationID = -1
+    @ObservationIgnored private var connectedProductID = -1
 
     /// Diversion state for the control session. Written on the probe queue, read by the pump
     /// thread, reset from `apply` on the main queue — `@ObservationIgnored` because none of it is
@@ -88,6 +102,182 @@ final class DeviceService {
 
     init() {
         queue.setSpecific(key: Self.queueKey, value: ())
+        startConnectionMonitoring()
+    }
+
+    deinit {
+        healthTimer?.cancel()
+        if let removalMonitor {
+            IOHIDManagerUnscheduleFromRunLoop(removalMonitor, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(removalMonitor, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+    }
+
+    // MARK: - Connection monitoring
+
+    /// Starts the two independent loss detectors.
+    ///
+    /// The removal monitor reacts the moment the endpoint disappears (receiver unplugged,
+    /// Bluetooth link dropped). A USB receiver, however, stays in the HID tree after the paired
+    /// mouse is switched off, so a heartbeat re-checks the device and declares it lost only after
+    /// several consecutive misses, which avoids flapping while the mouse is asleep.
+    private func startConnectionMonitoring() {
+        installRemovalMonitor()
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 8, repeating: 8)
+        timer.setEventHandler { [weak self] in
+            self?.checkConnectionHealth()
+        }
+        healthTimer = timer
+        timer.resume()
+    }
+
+    private func installRemovalMonitor() {
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let matching = [kIOHIDVendorIDKey as String: HIDPP.logitechVendorID] as CFDictionary
+        IOHIDManagerSetDeviceMatching(manager, matching)
+
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
+            guard let context else { return }
+            let service = Unmanaged<DeviceService>.fromOpaque(context).takeUnretainedValue()
+            let locationID = (IOHIDDeviceGetProperty(device, kIOHIDLocationIDKey as CFString) as? NSNumber)?.intValue ?? -1
+            let productID = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue ?? -1
+            DispatchQueue.main.async {
+                service.deviceWasRemoved(locationID: locationID, productID: productID)
+            }
+        }, Unmanaged.passUnretained(self).toOpaque())
+
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        guard IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            return
+        }
+        removalMonitor = manager
+    }
+
+    /// Handles an endpoint leaving the HID tree. Runs on the main queue.
+    private func deviceWasRemoved(locationID: Int, productID: Int) {
+        guard phase == .connected else { return }
+        let matches = connectedLocationID > 0
+            ? locationID == connectedLocationID
+            : productID == connectedProductID
+        guard matches else { return }
+        markLost("设备端点已移除")
+    }
+
+    /// One heartbeat tick.
+    ///
+    /// While connected, a ROOT ping tells whether the device still answers. While unavailable, a
+    /// cheap reachability check runs every few ticks so a reconnected mouse is picked up without
+    /// flipping the pane through "probing" on every poll.
+    private func checkConnectionHealth() {
+        guard !isProbing, !isCheckingHealth else { return }
+
+        switch phase {
+        case .connected:
+            guard let device else { return }
+            isCheckingHealth = true
+            queue.async { [weak self] in
+                let alive = (try? device.call(
+                    featureIndex: 0x00,
+                    function: 0x01,
+                    parameters: [0x00, 0x00, 0x00],
+                    timeout: 0.8
+                )) != nil
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isCheckingHealth = false
+                    guard self.phase == .connected else { return }
+                    if alive {
+                        self.healthFailures = 0
+                    } else {
+                        self.healthFailures += 1
+                        if self.healthFailures >= 3 {
+                            self.markLost("连续 \(self.healthFailures) 次心跳无响应")
+                        }
+                    }
+                }
+            }
+
+        case .idle, .unavailable:
+            idleChecks += 1
+            guard idleChecks % 3 == 0 else { return }
+            isCheckingHealth = true
+            queue.async { [weak self] in
+                let reachable = Self.hasReachableEndpoint()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isCheckingHealth = false
+                    guard self.phase == .idle || self.phase == .unavailable else { return }
+                    if reachable { self.probe() }
+                }
+            }
+
+        case .probing:
+            break
+        }
+    }
+
+    /// Clears every piece of state that only a live device can provide, keeping the product name
+    /// so the pane and the artwork still name the mouse the user owns.
+    private func markLost(_ reason: String) {
+        guard phase == .connected || phase == .probing else { return }
+        let lostDevice = device
+        device = nil
+        phase = .unavailable
+        batteryPercent = nil
+        isCharging = false
+        dpi = nil
+        dpiList = []
+        wheelMode = nil
+        autoDisengage = nil
+        transportName = nil
+        healthFailures = 0
+        connectedLocationID = -1
+        connectedProductID = -1
+        armedReprog = nil
+        armedDiversions = []
+        armedModeShiftCID = nil
+        isGestureHeld = false
+        isModeShiftHeld = false
+        log.append("  ✗ 设备失联：\(reason)")
+
+        if let lostDevice {
+            queue.async {
+                lostDevice.transport.notificationHandler = nil
+                lostDevice.transport.close()
+            }
+        }
+    }
+
+    /// Opens the discovered endpoint just far enough to prove something answers a ROOT ping.
+    /// Runs on the probe queue, so it never overlaps a real probe.
+    private static func hasReachableEndpoint() -> Bool {
+        for candidate in HIDPPDiscovery.interfaces(matchingLogitechOnly: true).prefix(2) {
+            let transport = HIDPPTransport(interface: candidate, wire: .bolt)
+            guard (try? transport.open()) != nil else { continue }
+
+            let reports = describeReports(of: candidate)
+            for wire in candidateWires(for: reports.reportIDs).prefix(4) {
+                transport.wire = wire
+                transport.clearInboxes()
+                let request = HIDPPReport(
+                    deviceIndex: transport.deviceIndex,
+                    featureIndex: 0x00,
+                    function: 0x01,
+                    softwareID: transport.nextSoftwareIDValue(),
+                    parameters: [0x00, 0x00, 0x00]
+                )
+                if (try? transport.send(request, timeout: 0.5)) != nil {
+                    transport.close()
+                    return true
+                }
+            }
+            transport.close()
+        }
+        return false
     }
 
     var isConnected: Bool { phase == .connected }
@@ -149,6 +339,17 @@ final class DeviceService {
         armedModeShiftCID = nil
         isGestureHeld = false
         isModeShiftHeld = false
+
+        if outcome.phase == .connected {
+            connectedLocationID = outcome.locationID
+            connectedProductID = outcome.productID
+            healthFailures = 0
+            idleChecks = 0
+        } else {
+            connectedLocationID = -1
+            connectedProductID = -1
+            healthFailures = 0
+        }
 
         if outcome.phase == .connected,
            let device = outcome.device,
@@ -244,6 +445,8 @@ final class DeviceService {
         var modeShiftArmed = false
         var log: [String] = []
         var device: HIDPPDevice?
+        var locationID = -1
+        var productID = -1
     }
 
     private static func runProbe() -> Outcome {
@@ -276,6 +479,8 @@ final class DeviceService {
             outcome.productName = candidate.product
             outcome.transportName = candidate.transport
             outcome.device = device
+            outcome.locationID = candidate.locationID
+            outcome.productID = candidate.productID
             outcome.log.append("  ✓ 枚举到 \(table.count) 项 HID++ 特性")
 
             let battery = readBattery(from: device, log: &outcome.log)

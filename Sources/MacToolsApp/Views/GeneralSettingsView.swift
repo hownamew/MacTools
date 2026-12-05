@@ -95,10 +95,10 @@ struct GeneralSettingsView: View {
         }
     }
 
-    /// "版本 1.1.4", read from the bundle so it always matches the shipped app.
+    /// "版本 1.1.5", read from the bundle so it always matches the shipped app.
     private var versionText: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.1.4"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.1.5"
         return "版本 \(short)"
     }
 }

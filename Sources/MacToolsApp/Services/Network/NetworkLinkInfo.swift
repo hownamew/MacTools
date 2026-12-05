@@ -6,6 +6,9 @@ struct NetworkLinkInfo: Codable, Equatable {
     var publicIP: String?
     var organization: String?
     var asn: String?
+    /// City and province of the exit IP — the region the user's carrier link belongs to.
+    var location: String?
+    /// City and province of the CDN endpoint the test actually measured against.
     var nodeLocation: String?
 }
 
@@ -29,69 +32,152 @@ enum NetworkLinkInfoLoader {
             publicIP: clientInfo?.publicIP,
             organization: clientInfo?.organization,
             asn: clientInfo?.asn,
+            location: clientInfo?.location,
             nodeLocation: nodeLocation
         )
     }
 
     // MARK: - Client IP and ISP
 
-    private static func fetchClient() async -> (publicIP: String?, organization: String?, asn: String?)? {
-        var info = await fetchClientFromIPWho()
-        if info == nil { info = await fetchClientFromIPSb() }
-        if info == nil { info = await fetchClientFromIPInfo() }
-        guard let info else { return nil }
+    private struct ClientInfo {
+        var publicIP: String?
+        var organization: String?
+        var asn: String?
+        var location: String?
+    }
+
+    private static func fetchClient() async -> ClientInfo? {
+        // ipip.net answers for mainland carrier IPs with the province and city the address block
+        // is registered to, which is far closer to the user than a global provider's guess. The
+        // global providers still supply the AS number and stand in when ipip is unreachable.
+        async let chinese = fetchClientFromIPIP()
+        var provider = await fetchClientFromIPWho()
+        if provider == nil { provider = await fetchClientFromIPSb() }
+        if provider == nil { provider = await fetchClientFromIPInfo() }
+        let local = await chinese
+
+        guard provider != nil || local != nil else { return nil }
+        var info = ClientInfo(
+            publicIP: local?.publicIP ?? provider?.publicIP,
+            organization: local?.organization ?? provider?.organization,
+            asn: provider?.asn,
+            location: local?.location ?? provider?.location
+        )
 
         // Providers answer with the IPv6 exit on dual-stack links; the card reads better with a
         // plain IPv4 address, so ask again over IPv4 whenever the answer is missing or IPv6.
         if info.publicIP?.contains(":") ?? true, let ipv4 = await fetchIPv4() {
-            return (publicIP: ipv4, organization: info.organization, asn: info.asn)
+            info.publicIP = ipv4
         }
         return info
     }
 
-    private static func fetchClientFromIPWho() async -> (publicIP: String?, organization: String?, asn: String?)? {
+    /// Parses ipip.net's plain-text answer, e.g. "当前 IP：1.2.3.4  来自于：中国 浙江 宁波  移动".
+    private static func fetchClientFromIPIP() async -> ClientInfo? {
+        guard let text = await fetchText("https://myip.ipip.net") else { return nil }
+        let parts = text.components(separatedBy: "来自于：")
+        guard parts.count == 2 else { return nil }
+        let publicIP = parts[0]
+            .replacingOccurrences(of: "当前 IP：", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var segments = parts[1]
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+        if let first = segments.first, first == "中国" || first.lowercased() == "china" {
+            segments.removeFirst()
+        }
+        var organization: String?
+        if let last = segments.last, isCarrierName(last) {
+            organization = last
+            segments.removeLast()
+        }
+        let location = segments.reversed().joined(separator: " · ")
+        guard !publicIP.isEmpty || !location.isEmpty else { return nil }
+        return ClientInfo(
+            publicIP: publicIP.isEmpty ? nil : publicIP,
+            organization: organization.map(carrierDisplayName),
+            asn: nil,
+            location: location.isEmpty ? nil : location
+        )
+    }
+
+    private static func isCarrierName(_ value: String) -> Bool {
+        ["移动", "联通", "电信", "广电", "铁通", "教育网", "长城宽带", "鹏博", "歌华"]
+            .contains { value.contains($0) }
+    }
+
+    private static func fetchClientFromIPWho() async -> ClientInfo? {
         guard let object = await fetchJSON("https://ipwho.is/"),
               object["success"] as? Bool != false
         else { return nil }
         let connection = object["connection"] as? [String: Any]
         let organization = (connection?["isp"] as? String) ?? (connection?["org"] as? String)
         let asn = (connection?["asn"] as? NSNumber).map { "AS\($0.intValue)" }
-        return clientInfo(ip: object["ip"] as? String, organization: organization, asn: asn)
+        return clientInfo(
+            ip: object["ip"] as? String,
+            organization: organization,
+            asn: asn,
+            location: place(
+                city: object["city"] as? String,
+                region: object["region"] as? String,
+                country: object["country"] as? String
+            )
+        )
     }
 
-    private static func fetchClientFromIPSb() async -> (publicIP: String?, organization: String?, asn: String?)? {
+    private static func fetchClientFromIPSb() async -> ClientInfo? {
         guard let object = await fetchJSON("https://api.ip.sb/geoip") else { return nil }
         let organization = (object["isp"] as? String) ?? (object["organization"] as? String)
         let asn = (object["asn"] as? NSNumber).map { "AS\($0.intValue)" }
-        return clientInfo(ip: object["ip"] as? String, organization: organization, asn: asn)
+        return clientInfo(
+            ip: object["ip"] as? String,
+            organization: organization,
+            asn: asn,
+            location: place(
+                city: object["city"] as? String,
+                region: object["region"] as? String,
+                country: object["country"] as? String
+            )
+        )
     }
 
-    private static func fetchClientFromIPInfo() async -> (publicIP: String?, organization: String?, asn: String?)? {
+    private static func fetchClientFromIPInfo() async -> ClientInfo? {
         guard let object = await fetchJSON("https://ipinfo.io/json") else { return nil }
         let organization = (object["org"] as? String).map(stripASPrefix)
         return clientInfo(
             ip: object["ip"] as? String,
             organization: organization?.name,
-            asn: organization?.asn
+            asn: organization?.asn,
+            location: place(
+                city: object["city"] as? String,
+                region: object["region"] as? String,
+                country: object["country"] as? String
+            )
         )
     }
 
     private static func clientInfo(
         ip: String?,
         organization: String?,
-        asn: String?
-    ) -> (publicIP: String?, organization: String?, asn: String?)? {
-        guard ip != nil || organization != nil || asn != nil else { return nil }
-        return (publicIP: ip, organization: organization.map(carrierDisplayName), asn: asn)
+        asn: String?,
+        location: String?
+    ) -> ClientInfo? {
+        guard ip != nil || organization != nil || asn != nil || location != nil else { return nil }
+        return ClientInfo(
+            publicIP: ip,
+            organization: organization.map(carrierDisplayName),
+            asn: asn,
+            location: location
+        )
     }
 
     /// Short Chinese carrier name for the card; unknown operators keep the provider's wording.
     private static func carrierDisplayName(_ raw: String) -> String {
         let value = raw.lowercased()
-        if value.contains("china mobile") || value.contains("cmcc") { return "中国移动" }
-        if value.contains("china unicom") || value.contains("unicom") { return "中国联通" }
-        if value.contains("china telecom") || value.contains("chinanet") { return "中国电信" }
-        if value.contains("china broadcasting") || value.contains("broadnet") { return "中国广电" }
+        if value.contains("移动") || value.contains("china mobile") || value.contains("cmcc") { return "中国移动" }
+        if value.contains("联通") || value.contains("china unicom") || value.contains("unicom") { return "中国联通" }
+        if value.contains("电信") || value.contains("china telecom") || value.contains("chinanet") { return "中国电信" }
+        if value.contains("广电") || value.contains("china broadcasting") || value.contains("broadnet") { return "中国广电" }
         if value.contains("cernet") || value.contains("education network") { return "中国教育网" }
         return raw
     }
